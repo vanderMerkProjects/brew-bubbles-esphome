@@ -1,0 +1,3 @@
+# Real secrets and ESPHome build output
+secrets.yaml
+.esphome/

@@ -1,0 +1,11 @@
+# Brew Bubbles board 2. Shared settings live in common/brewbubbles.yaml.
+substitutions:
+  name: brewbubbles2
+  friendly_name: Fermenter 2
+
+packages:
+  brewbubbles: !include common/brewbubbles.yaml
+
+api:
+  encryption:
+    key: !secret brewbubbles2_api_key

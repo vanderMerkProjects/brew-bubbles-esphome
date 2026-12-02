@@ -1,0 +1,265 @@
+# Brew Bubbles airlock bubble counter, shared ESPHome configuration.
+#
+# Hardware (Brew Bubbles shield on a Wemos D1 Mini, see the README):
+#   D1 / GPIO5   Sharp GP1A57HR photointerrupter (bubble sensor)
+#   D2 / GPIO4   optional ambient DS18B20, "ROOM" header, 2.2k pull-up on the shield
+#   D3 / GPIO0   optional vessel DS18B20, "VESSEL" header, 2.2k pull-up on the shield
+#   D5 / GPIO14  reset button, active low
+#   D4 / GPIO2   on-board LED (LED_BUILTIN), active low
+#
+# Each board file (brewbubbles1.yaml ... brewbubbles5.yaml) sets `name`,
+# `friendly_name` and its own API encryption key, then includes this package.
+
+substitutions:
+  # Bubble counting follows the original 2.2.3 firmware: count rising edges over
+  # a 60 s loop and report the average of the last 15 one-minute readings.
+  bubble_interval: 60s
+  bpm_average_window: "15"
+  # Temperatures were averaged over the last 5 one-minute readings.
+  temperature_interval: 60s
+  temperature_average_window: "5"
+  # Ignore pulses shorter than this. The original firmware had no filter; raise
+  # it (for example to 10ms) if one bubble is counted more than once.
+  bubble_internal_filter: 13us
+  # Hold the reset button for this long to factory-reset the device.
+  reset_hold_time: 5s
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  comment: Brew Bubbles airlock bubble counter
+  project:
+    name: vandermerkprojects.brew-bubbles-esphome
+    version: "1.0.0"
+
+esp8266:
+  board: d1_mini
+  # Keep the calibration offsets and Wi-Fi set through the captive portal
+  # across power loss (ESP8266 keeps preferences in RTC memory otherwise).
+  restore_from_flash: true
+
+logger:
+
+api:
+  # Keep counting when Home Assistant is offline. The default reboots the
+  # board after 15 minutes without an API client, which clears the bubble
+  # total and the averages.
+  reboot_timeout: 0s
+
+# OTA uploads are authenticated with the board's API encryption key.
+ota:
+  - platform: esphome
+    encryption: {}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Fallback hotspot with captive portal, like the original "brewbubbles" AP.
+  ap:
+    ssid: ${name}
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+# Local status page on port 80, replacing the original web UI. It can press
+# the Restart and Factory Reset buttons, so it requires a login.
+web_server:
+  port: 80
+  auth:
+    type: digest
+    username: !secret web_username
+    password: !secret web_password
+  # No unauthenticated firmware upload on the normal network; the captive
+  # portal on the fallback hotspot still accepts one for recovery.
+  ota: false
+
+# On-board LED: a short flash on every bubble, like the original firmware.
+# While the device has a warning or error it blinks the status pattern
+# instead (slow blink: warning, fast blink: error).
+light:
+  - platform: status_led
+    id: bubble_led
+    name: Bubble LED
+    internal: true
+    restore_mode: ALWAYS_OFF
+    pin:
+      number: GPIO2
+      inverted: true
+
+one_wire:
+  - platform: gpio
+    id: ambient_bus
+    pin: GPIO4
+  - platform: gpio
+    id: vessel_bus
+    pin: GPIO0
+
+sensor:
+  # Raw count for the last 60 s loop, scaled to bubbles per minute.
+  - platform: pulse_counter
+    id: bubble_rate_raw
+    name: Bubbles per Minute (last minute)
+    pin:
+      number: GPIO5
+      allow_other_uses: true
+      mode:
+        input: true
+        pullup: true
+    count_mode:
+      rising_edge: INCREMENT
+      falling_edge: DISABLE
+    internal_filter: ${bubble_internal_filter}
+    update_interval: ${bubble_interval}
+    unit_of_measurement: bubbles/min
+    icon: mdi:chart-bubble
+    accuracy_decimals: 1
+    state_class: measurement
+    total:
+      name: Total Bubbles
+      unit_of_measurement: bubbles
+      icon: mdi:counter
+      state_class: total_increasing
+
+  # The value the original firmware reported as "bpm": the sliding average of
+  # the last 15 one-minute readings.
+  - platform: copy
+    source_id: bubble_rate_raw
+    id: bubble_rate
+    name: Bubbles per Minute
+    unit_of_measurement: bubbles/min
+    icon: mdi:chart-bubble
+    accuracy_decimals: 1
+    state_class: measurement
+    filters:
+      - sliding_window_moving_average:
+          window_size: ${bpm_average_window}
+          send_every: 1
+          send_first_at: 1
+
+  # The DS18B20 probes are optional. Without a probe the sensor stays unknown.
+  # A probe is detected at boot only, so restart after plugging one in.
+  - platform: dallas_temp
+    id: ambient_temperature
+    one_wire_id: ambient_bus
+    name: Ambient Temperature
+    resolution: 12
+    update_interval: ${temperature_interval}
+    accuracy_decimals: 1
+    filters:
+      - lambda: return x + id(ambient_offset).state;
+      - sliding_window_moving_average:
+          window_size: ${temperature_average_window}
+          send_every: 1
+          send_first_at: 1
+      # Report a disconnected probe at once instead of averaging stale values.
+      - lambda: |-
+          if (std::isnan(id(ambient_temperature).get_raw_state())) return NAN;
+          return x;
+
+  - platform: dallas_temp
+    id: vessel_temperature
+    one_wire_id: vessel_bus
+    name: Vessel Temperature
+    resolution: 12
+    update_interval: ${temperature_interval}
+    accuracy_decimals: 1
+    filters:
+      - lambda: return x + id(vessel_offset).state;
+      - sliding_window_moving_average:
+          window_size: ${temperature_average_window}
+          send_every: 1
+          send_first_at: 1
+      - lambda: |-
+          if (std::isnan(id(vessel_temperature).get_raw_state())) return NAN;
+          return x;
+
+  - platform: wifi_signal
+    name: Wi-Fi Signal
+    update_interval: 60s
+
+  - platform: uptime
+    name: Uptime
+
+number:
+  # Calibration offsets, the "calibrate.room" / "calibrate.vessel" settings of
+  # the original firmware. Always in °C; Home Assistant converts the readings.
+  - platform: template
+    id: ambient_offset
+    name: Ambient Temperature Offset
+    icon: mdi:thermometer-plus
+    entity_category: config
+    unit_of_measurement: °C
+    mode: box
+    min_value: -10
+    max_value: 10
+    step: 0.1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    id: vessel_offset
+    name: Vessel Temperature Offset
+    icon: mdi:thermometer-plus
+    entity_category: config
+    unit_of_measurement: °C
+    mode: box
+    min_value: -10
+    max_value: 10
+    step: 0.1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+
+binary_sensor:
+  # Flashes the LED on each bubble. It polls the pin, so it may miss a very
+  # short pulse; the bubble count comes from the pulse counter, not from this.
+  - platform: gpio
+    id: bubble_flash
+    internal: true
+    pin:
+      number: GPIO5
+      allow_other_uses: true
+      mode:
+        input: true
+        pullup: true
+    use_interrupt: false
+    on_press:
+      - light.turn_on: bubble_led
+      - delay: 100ms
+      - light.turn_off: bubble_led
+
+  # Reset button on the shield. The original firmware cleared its Wi-Fi
+  # settings when this was held low at boot; here a long press factory-resets
+  # the device (see the README).
+  - platform: gpio
+    id: reset_button
+    internal: true
+    pin:
+      number: GPIO14
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    on_click:
+      min_length: ${reset_hold_time}
+      max_length: 60s
+      then:
+        - logger.log: "Reset button held, factory reset"
+        - button.press: factory_reset_button
+
+button:
+  - platform: restart
+    name: Restart
+  - platform: safe_mode
+    name: Safe Mode Boot
+  - platform: factory_reset
+    id: factory_reset_button
+    name: Factory Reset
+
+text_sensor:
+  - platform: version
+    name: ESPHome Version
+  - platform: wifi_info
+    ip_address:
+      name: IP Address
