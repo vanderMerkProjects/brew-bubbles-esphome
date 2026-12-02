@@ -39,7 +39,7 @@ The configuration lives in [`esphome/`](esphome/):
 | File                      | Purpose                                                  |
 | ------------------------- | -------------------------------------------------------- |
 | `common/brewbubbles.yaml` | Shared package: pins, bubble counting, probes, entities  |
-| `brewbubbles1.yaml` … `5` | One file per board: hostname, display name and API key   |
+| `brewbubbles1.yaml` … `brewbubbles5.yaml` | One file per board: hostname, display name and API key |
 | `secrets.example.yaml`    | Template for `secrets.yaml` (Wi-Fi, web login, API keys) |
 | `requirements.txt`        | The ESPHome version the configs are tested with          |
 
@@ -47,8 +47,11 @@ The configuration lives in [`esphome/`](esphome/):
 
    ```bash
    python -m venv .venv
-   .venv/bin/pip install -r esphome/requirements.txt
+   source .venv/bin/activate        # Windows: .venv\Scripts\activate
+   pip install -r esphome/requirements.txt
    ```
+
+   Run the `esphome` commands below in a shell where this environment is active.
 
 2. Copy `esphome/secrets.example.yaml` to `esphome/secrets.yaml` and fill it in. Give each board its own API key (`openssl rand -base64 32`). `secrets.yaml` is git-ignored.
 
@@ -95,7 +98,7 @@ The logic follows the original firmware's `src/bubbles.cpp`:
 - **Bubbles per Minute (last minute)** is the raw reading of the most recent loop.
 - **Total Bubbles** counts every bubble since the last boot. It is a `total_increasing` sensor, so Home Assistant statistics carry on across reboots.
 
-The temperatures are read once a minute at 12-bit resolution, corrected by the calibration offset and averaged over the last 5 readings. When a probe stops answering, its sensor becomes unknown straight away instead of averaging old values.
+The temperatures are read once a minute at 12-bit resolution, corrected by the calibration offset and averaged over the last 5 readings. When a probe stops answering, its sensor becomes unknown at the next reading instead of averaging old values.
 
 The window sizes and intervals are substitutions at the top of `common/brewbubbles.yaml`.
 
@@ -126,12 +129,12 @@ The window sizes and intervals are substitutions at the top of `common/brewbubbl
 | Brewer's Friend, Brewfather, ThingSpeak, URL targets | Not in the firmware; send the data from Home Assistant (for example with a `rest_command`)    |
 | Firmware update check in the custom integration      | ESPHome update entities, shown when the ESPHome Device Builder add-on manages the boards      |
 | Last readings restored after a quick reboot          | Averages start again after a reboot                                                           |
-| LED flashes on each bubble                           | LED flashes on each bubble; while there is a warning or error it blinks that pattern instead  |
+| LED flashes on each bubble                           | LED flashes on bubbles (it polls the sensor, so a very short pulse may count without a flash); while there is a warning or error it blinks that pattern instead |
 
 Two behaviours differ in ways you may notice:
 
 - **Probes are found at boot.** A DS18B20 plugged in while the board is running is not picked up until the next restart. Use the Restart button after connecting one.
-- **The reset button factory-resets the board.** Hold it for 5 seconds. This clears Wi-Fi details entered through the captive portal and the calibration offsets. Wi-Fi details compiled in from `secrets.yaml` stay, so the board reconnects to that network afterwards.
+- **The reset button factory-resets the board.** Hold it for 5 to 60 seconds, then release it; the reset happens on release. This clears Wi-Fi details entered through the captive portal and the calibration offsets. Wi-Fi details compiled in from `secrets.yaml` stay, so the board reconnects to that network afterwards.
 
 ## Moving from the Brew Bubbles custom integration
 

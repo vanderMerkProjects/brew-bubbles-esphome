@@ -41,6 +41,10 @@ esp8266:
 logger:
 
 api:
+  # Keep counting when Home Assistant is offline. The default reboots the
+  # board after 15 minutes without an API client, which clears the bubble
+  # total and the averages.
+  reboot_timeout: 0s
 
 # OTA uploads are authenticated with the board's API encryption key.
 ota:
